@@ -1,0 +1,48 @@
+// Exercises file features inside a temporary folder that it creates and removes.
+// Usage: node scripts/check-files.mjs <explorerify.exe> <output folder>
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os'; import { join } from 'node:path'; import { deflateSync, crc32 } from 'node:zlib';
+import { launch, sleep } from './driver.mjs';
+const ps = (c) => execFileSync('powershell', ['-NoProfile', '-STA', '-Command', c]).toString().trim();
+const png = (w, h, f) => { const raw = Buffer.alloc((w * 3 + 1) * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(f(x / w, y / h), y * (w * 3 + 1) + 1 + x * 3);
+  const chunk = (t, d) => { const b = Buffer.concat([Buffer.from(t), d]); const o = Buffer.alloc(b.length + 8); o.writeUInt32BE(d.length); b.copy(o, 4); o.writeUInt32BE(crc32(b), b.length + 4); return o; };
+  const ih = Buffer.alloc(13); ih.writeUInt32BE(w); ih.writeUInt32BE(h, 4); ih.set([8, 2], 8); return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ih), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]); };
+const root = mkdtempSync(join(tmpdir(), 'explorerify-check-')); const tag = `recycle-${Date.now()}.txt`; const f = (...p) => join(root, ...p);
+mkdirSync(f('Holiday')); mkdirSync(f('Empty')); for (let i = 0; i < 4; i++) writeFileSync(f('Holiday', `p${i}.png`), png(320, 320, (x, y) => [60 + i * 45, 90 + y * 120, 200 - x * 140]));
+writeFileSync(f('sunset.png'), png(480, 320, (x, y) => [250 - y * 120, 140 - y * 90, 60 + y * 130])); writeFileSync(f('notes.txt'), 'Hello from a real file'); writeFileSync(f('old.txt'), 'x'); writeFileSync(f('doomed.txt'), 'x'); writeFileSync(f(tag), 'x');
+const wav = Buffer.alloc(44 + 16000); wav.write('RIFF'); wav.writeUInt32LE(16036, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(16000, 40); writeFileSync(f('tone.wav'), wav);
+const objs = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>', '<</Length 42>>stream\nBT /F 28 Tf 40 100 Td (Real PDF page) Tj ET\nendstream', '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>']; let pdf = '%PDF-1.4\n'; const at = objs.map((o, i) => { const p = pdf.length; pdf += `${i + 1} 0 obj${o}endobj\n`; return p; }); const x = pdf.length; pdf += `xref\n0 6\n0000000000 65535 f \n${at.map((p) => `${String(p).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`; writeFileSync(f('page.pdf'), pdf);
+const { check, finish, js, until, shot, key, type, errors } = await launch(process.argv[2], process.argv[3]); let err;
+const has = (n) => `[...document.querySelectorAll('[role=option]')].some(o=>o.title===${JSON.stringify(n)})`;
+const pick = async (n) => { await until(has(n)); await js(`(()=>{const o=[...document.querySelectorAll('[role=option]')].find(o=>o.title===${JSON.stringify(n)});document.querySelector('.scroll').focus();o.click()})()`); await sleep(80); };
+const goto = async (p) => { await key('l', { ctrl: true }); await until(`document.querySelector('.crumbs input')`); await type(p); await key('Enter'); };
+const press = (t) => js(`[...document.querySelectorAll('dialog button')].find(b=>b.textContent===${JSON.stringify(t)}).click()`);
+const file = async (p, want, ms = 8000) => { for (let t = 0; t < ms; t += 50) { if (existsSync(p) === want) return true; await sleep(50); } return false; };
+try {
+  await until(`document.querySelectorAll('.nav').length>=9`); await js(`[...document.querySelectorAll('.nav')].find(b=>b.title.includes('(C:)')).click()`); await until(`document.querySelector('.hero')`);
+  await goto(root); check('Ctrl+L opens a typed path', await until(has('notes.txt')));
+  check('image thumbnail comes from Windows', await until(`[...document.querySelectorAll('[title="sunset.png"] img')].some(i=>i.complete&&i.naturalWidth>100)`));
+  check('folder cover is built from its pictures', await until(`[...document.querySelectorAll('[title="Holiday"] .mosaic img')].filter(i=>i.naturalWidth>0).length===4`)); await shot('files');
+  writeFileSync(f('appeared.txt'), 'x'); check('outside change appears by itself', await until(has('appeared.txt')));
+  await key('n', { ctrl: true, shift: true }); await until(`document.querySelector('dialog input')`); await key('a', { ctrl: true }); await type('Coursework'); await key('Enter'); check('creates a folder', await file(f('Coursework'), true) && await until(has('Coursework')));
+  await pick('old.txt'); await key('F2'); await until(`document.querySelector('dialog input')`); check('rename selects the name, not the extension', await js(`(()=>{const i=document.querySelector('dialog input');return i.value.slice(i.selectionStart,i.selectionEnd)})()`) === 'old'); await type('new'); await key('Enter'); check('renames a file', await file(f('new.txt'), true) && !existsSync(f('old.txt')));
+  await pick('notes.txt'); await key(' '); check('previews text', await until(`document.querySelector('.stage pre')?.textContent.includes('Hello from a real file')`)); await key('Escape');
+  await until(`!document.querySelector('dialog')`); await pick('sunset.png'); await key(' '); check('previews an image', await until(`document.querySelector('.stage>img')?.naturalWidth===480`)); await shot('preview'); check('preview starts on Close', await js(`document.activeElement.textContent`) === 'Close'); await key('Escape'); await until(`!document.querySelector('dialog')`);
+  await pick('tone.wav'); await key(' '); check('audio preview loads', await until(`document.querySelector('.stage audio')?.duration===1`)); await key('Escape'); await until(`!document.querySelector('dialog')`);
+  await pick('page.pdf'); await key(' '); await until(`document.querySelector('.stage iframe')`); await sleep(1500); await shot('pdf'); await js(`[...document.querySelectorAll('.previewHead button')].at(-1).click()`); await until(`!document.querySelector('dialog')`);
+  await pick('doomed.txt'); await key('Delete'); await until(`document.querySelector('dialog')`); await shot('confirm'); await key('Enter'); await sleep(400); check('Enter on the delete question cancels', existsSync(f('doomed.txt')) && await until(`!document.querySelector('dialog')`));
+  await pick('doomed.txt'); await key('Delete', { shift: true }); await until(`document.querySelector('dialog')`); await press('Delete permanently'); check('permanent delete after confirming', await file(f('doomed.txt'), false)); check('other files untouched', ['new.txt', 'notes.txt', 'sunset.png'].every((n) => existsSync(f(n)))); await until(`!document.querySelector('.bar i')`);
+  await pick(tag); await key('Delete'); await until(`document.querySelector('dialog')`); await press('Move to Recycle Bin'); const gone = await file(f(tag), false); await until(`!document.querySelector('.bar i')`);
+  const bin = ps(`$i=(New-Object -ComObject Shell.Application).Namespace(10).Items()|?{$_.Name -like '${tag.replace('.txt', '')}*'}; if($i){$i.Path; Remove-Item -LiteralPath $i.Path; Remove-Item -LiteralPath ($i.Path -replace '\\\\\\$R([^\\\\]+)$','\\$I$1') -Force -EA SilentlyContinue}`); check('Delete goes to the Recycle Bin', gone && bin.includes('$R'));
+  const kind = ps(`Add-Type -A System.Windows.Forms;$d=[Windows.Forms.Clipboard]::GetDataObject();if(!$d -or !$d.GetFormats().Count){'empty'}elseif($d.GetDataPresent('FileDrop') -or $d.GetDataPresent('Bitmap')){'other'}elseif($d.GetDataPresent('UnicodeText') -and [Windows.Forms.Clipboard]::GetText().Length -lt 5000){'text'}else{'other'}`);
+  if (kind === 'other') console.log('SKIP  clipboard: yours holds something this check could not put back, so it was left alone'); else {
+    const saved = kind === 'text' ? ps(`Add-Type -A System.Windows.Forms;[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes([Windows.Forms.Clipboard]::GetText()))`) : '';
+    await pick('notes.txt'); await key('c', { ctrl: true }); await until(`document.querySelector('.bar')?.textContent.includes('ready to copy')`); check('Explorer can read our copied files', ps(`Add-Type -A System.Windows.Forms;[Windows.Forms.Clipboard]::GetFileDropList()`) === f('notes.txt'));
+    await goto(f('Coursework')); await until(`document.querySelector('.hero h1')?.textContent==='Coursework'`); await key('v', { ctrl: true }); check('copy and paste', await file(f('Coursework', 'notes.txt'), true) && existsSync(f('notes.txt')) && readFileSync(f('Coursework', 'notes.txt'), 'utf8').startsWith('Hello')); await until(`!document.querySelector('.bar i')`);
+    ps(saved ? `Add-Type -A System.Windows.Forms;[Windows.Forms.Clipboard]::SetText([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${saved}')))` : `Add-Type -A System.Windows.Forms;[Windows.Forms.Clipboard]::Clear()`);
+  }
+  await goto(root); await pick('notes.txt'); await js(`[...document.querySelectorAll('[role=option]')].find(o=>o.title==='notes.txt').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:500,clientY:500}))`); check('context menu', await until(`document.querySelectorAll('.menu button').length>=10`)); await sleep(100); await shot('menu');
+  check('no page errors', !errors.length, errors.slice(0, 4).join(' | '));
+} catch (e) { err = e; }
+const failed = finish(err); await sleep(300); rmSync(root, { recursive: true, force: true }); process.exit(failed ? 1 : 0);

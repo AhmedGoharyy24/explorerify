@@ -1,0 +1,17 @@
+# Dependencies and build output
+node_modules/
+dist/
+target/
+release/
+src-tauri/gen/
+
+# Machine-specific settings
+scripts/env.ps1
+.env*
+
+# Editors and Windows
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.log
